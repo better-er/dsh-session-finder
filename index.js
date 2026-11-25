@@ -12,14 +12,21 @@
  *
  * @module @local/dsh-session-finder
  */
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 /** DSH home: the environment override first, then the default location. */
 const DSH_HOME = process.env.DSH_HOME ?? join(homedir(), '.dsh')
-/** Derived FTS index the session-query backend maintains. */
-const INDEX_PATH = join(DSH_HOME, 'cache', 'session-search.db')
+/** 索引路径候选：环境变量优先，其次新版 tool 库、主库，最后旧版位置。 */
+const INDEX_CANDIDATES = [
+  process.env.DSH_SESSION_INDEX ?? '',
+  join(DSH_HOME, 'storages', 'session-query-tool.sqlite'),
+  join(DSH_HOME, 'storages', 'session-query.sqlite'),
+  join(DSH_HOME, 'cache', 'session-search.db')
+].filter((value) => value !== '')
+/** 首次搜索时探定的索引路径。 */
+let resolvedIndexPath
 /** Projection cache holding each session's latest title. */
 const PROJECTION_DIR = join(DSH_HOME, 'storages', 'session_projcache', 'sessions')
 
@@ -53,6 +60,21 @@ function titleOf(sessionId) {
 }
 
 /**
+ * Pick the first existing index file from the candidate list.
+ * @returns absolute path of the index to open.
+ */
+function resolveIndexPath() {
+  if (resolvedIndexPath !== undefined) return resolvedIndexPath
+  for (const candidate of INDEX_CANDIDATES) {
+    if (existsSync(candidate)) {
+      resolvedIndexPath = candidate
+      return resolvedIndexPath
+    }
+  }
+  throw new Error('会话索引不存在，检查过：' + INDEX_CANDIDATES.join('、'))
+}
+
+/**
  * Build a one-line excerpt around the first hit.
  * @param text - event text.
  * @param query - literal query (already validated).
@@ -72,30 +94,34 @@ function excerptOf(text, query) {
  * @param limit - requested page size, already clamped.
  * @returns matching events, newest first.
  */
-async function search(query, limit) {
+async function search(query, limit, offset) {
   const { DatabaseSync } = await import('node:sqlite')
-  const db = new DatabaseSync(INDEX_PATH, { readOnly: true })
+  const db = new DatabaseSync(resolveIndexPath(), { readOnly: true })
   try {
     const sessions = new Map()
     for (const row of db.prepare('SELECT id, cwd FROM persisted_sessions').all()) {
       sessions.set(row.id, row.cwd ?? null)
     }
+    const total = db.prepare('SELECT COUNT(*) AS n FROM persisted_docs WHERE instr(lower(text), lower(?)) > 0').get(query).n
     const rows = db.prepare(`
       SELECT session_id, seq, type, time, text
       FROM persisted_docs
       WHERE instr(lower(text), lower(?)) > 0
       ORDER BY time DESC
-      LIMIT ?
-    `).all(query, limit)
-    return rows.map((row) => ({
-      sessionId: row.session_id,
-      cwd: sessions.get(row.session_id) ?? null,
-      title: titleOf(row.session_id),
-      seq: row.seq,
-      type: row.type,
-      time: row.time,
-      excerpt: excerptOf(row.text, query)
-    }))
+      LIMIT ? OFFSET ?
+    `).all(query, limit, offset)
+    return {
+      total,
+      items: rows.map((row) => ({
+        sessionId: row.session_id,
+        cwd: sessions.get(row.session_id) ?? null,
+        title: titleOf(row.session_id),
+        seq: row.seq,
+        type: row.type,
+        time: row.time,
+        excerpt: excerptOf(row.text, query)
+      }))
+    }
   } finally {
     db.close()
   }
@@ -146,9 +172,11 @@ export function apply(ctx) {
         }
         const requested = Number.parseInt(url.searchParams.get('limit') ?? '50', 10)
         const limit = Number.isFinite(requested) ? Math.min(Math.max(requested, 1), MAX_LIMIT) : 50
+        const requestedOffset = Number.parseInt(url.searchParams.get('offset') ?? '0', 10)
+        const offset = Number.isFinite(requestedOffset) ? Math.max(requestedOffset, 0) : 0
         try {
-          const items = await search(query, limit)
-          sendJson(res, 200, { query, total: items.length, items })
+          const result = await search(query, limit, offset)
+          sendJson(res, 200, { query, total: result.total, items: result.items })
         } catch (error) {
           sendJson(res, 503, {
             error: 'index-unavailable',

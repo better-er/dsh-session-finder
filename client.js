@@ -35,7 +35,8 @@ window.__ModuleLoader__.load({
       '.dsf-item-sub{font-size:11px;opacity:.55;display:flex;gap:8px;flex-wrap:wrap}',
       '.dsf-excerpt{font-size:12.5px;line-height:1.65;word-break:break-word;white-space:pre-wrap}',
       '.dsf-excerpt mark{background:var(--dsw-alias-bg-brand-weak, #ffe9a8);color:inherit;border-radius:2px;padding:0 1px}',
-      '.dsf-empty{font-size:13px;opacity:.55;padding:8px 2px}'
+      '.dsf-empty{font-size:13px;opacity:.55;padding:8px 2px}',
+      '.dsf-more{flex:none;align-self:center;margin:4px 0 8px}'
     ].join('')
 
     /**
@@ -92,30 +93,41 @@ window.__ModuleLoader__.load({
     /** The panel body: query box plus result list. */
     function SessionFinderPage() {
       const [query, setQuery] = React.useState('')
-      const [state, setState] = React.useState({ phase: 'idle', items: [], error: '' })
+      const [state, setState] = React.useState({ phase: 'idle', items: [], total: 0, error: '' })
       const requestSeq = React.useRef(0)
 
-      const run = React.useCallback((text) => {
+      const run = React.useCallback((text, offset = 0) => {
         const trimmed = text.trim()
         const seq = ++requestSeq.current
         if (trimmed === '') {
-          setState({ phase: 'idle', items: [], error: '' })
+          setState({ phase: 'idle', items: [], total: 0, error: '' })
           return
         }
-        setState((prev) => ({ phase: 'loading', items: prev.items, error: '' }))
-        fetch(`/session-finder/search?q=${encodeURIComponent(trimmed)}&limit=${PAGE_LIMIT}`)
+        setState((prev) => ({
+          phase: 'loading',
+          items: offset === 0 ? [] : prev.items,
+          total: offset === 0 ? 0 : prev.total,
+          error: ''
+        }))
+        fetch(`/session-finder/search?q=${encodeURIComponent(trimmed)}&limit=${PAGE_LIMIT}&offset=${offset}`)
           .then((response) => response.json())
           .then((payload) => {
             if (seq !== requestSeq.current) return
             if (payload && payload.error) {
-              setState({ phase: 'error', items: [], error: payload.message || payload.error })
+              setState({ phase: 'error', items: [], total: 0, error: payload.message || payload.error })
               return
             }
-            setState({ phase: 'ready', items: (payload && payload.items) || [], error: '' })
+            const page = (payload && payload.items) || []
+            setState((prev) => ({
+              phase: 'ready',
+              items: offset === 0 ? page : prev.items.concat(page),
+              total: (payload && payload.total) || page.length,
+              error: ''
+            }))
           })
           .catch(() => {
             if (seq !== requestSeq.current) return
-            setState({ phase: 'error', items: [], error: '请求失败：Host 路由不可达' })
+            setState({ phase: 'error', items: [], total: 0, error: '请求失败：Host 路由不可达' })
           })
       }, [])
 
@@ -143,7 +155,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dsf-meta' },
           state.phase === 'loading' ? '搜索中…'
             : state.phase === 'error' ? state.error
-              : state.phase === 'ready' ? `命中 ${items.length} 条事件`
+              : state.phase === 'ready' ? `共 ${state.total} 条事件，已显示 ${items.length} 条`
                 : '输入关键词开始搜索'
         ),
         h('div', { className: 'dsf-list' },
@@ -157,7 +169,13 @@ window.__ModuleLoader__.load({
                 item.cwd ? h('span', null, item.cwd) : null
               ),
               h('div', { className: 'dsf-excerpt' }, highlight(item.excerpt || '', query.trim()))
-            ))
+            )),
+          state.phase === 'ready' && items.length < state.total
+            ? h('button', {
+              className: 'dsf-btn dsf-more',
+              onClick: () => run(query, items.length)
+            }, `加载更多，还有 ${state.total - items.length} 条`)
+            : null
         )
       )
     }
