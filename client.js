@@ -162,7 +162,7 @@ window.__ModuleLoader__.load({
           state.phase === 'ready' && items.length === 0
             ? h('div', { className: 'dsf-empty' }, '没有匹配的事件')
             : items.map((item, index) => h('div', { className: 'dsf-item', key: `${item.sessionId}:${item.seq}:${index}` },
-              h('div', { className: 'dsf-item-title' }, item.title || '（未命名会话）'),
+              h('div', { className: 'dsf-item-title' }, item.title || '未命名会话'),
               h('div', { className: 'dsf-item-sub' },
                 h('span', null, TYPE_LABELS[item.type] || item.type),
                 h('span', null, formatTime(item.time)),
